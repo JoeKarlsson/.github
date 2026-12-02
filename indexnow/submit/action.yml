@@ -1,0 +1,50 @@
+name: IndexNow submit
+description: >-
+  Sends a site's pages to IndexNow (Bing, Yandex, Seznam, Naver, Yep) so they
+  recrawl them now. With changed-only, sends the indexnow-urls artifact from the
+  changed action; otherwise every page in the live sitemap that robots.txt names.
+  The key is public by design: IndexNow checks it against https://<host>/<key>.txt.
+inputs:
+  host:
+    description: The site's host, like linger.joekarlsson.com
+    required: true
+  key:
+    description: The site's IndexNow key, also served as /<key>.txt
+    required: true
+  changed-only:
+    description: Send only the indexnow-urls artifact (true), or the whole sitemap (false)
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - if: inputs.changed-only == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: indexnow-urls
+        path: ${{ runner.temp }}
+    - shell: bash
+      env:
+        HOST: ${{ inputs.host }}
+        KEY: ${{ inputs.key }}
+        CHANGED_ONLY: ${{ inputs.changed-only }}
+      run: |
+        set -euo pipefail
+        urls="$RUNNER_TEMP/indexnow-urls.txt"
+        locs() { curl -fsS --retry 3 "$1" | grep -o '<loc>[^<]*</loc>' | sed 's/<[^>]*>//g'; }
+        if [ "$CHANGED_ONLY" != true ]; then
+          sitemap=$(curl -fsS --retry 3 "https://$HOST/robots.txt" | tr -d '\r' | sed -n 's/^[Ss]itemap: *//p' | head -1)
+          if [ -z "$sitemap" ]; then echo "::error::https://$HOST/robots.txt names no sitemap"; exit 1; fi
+          # A sitemap index lists sitemaps, not pages: read each one
+          if [[ "$(curl -fsS --retry 3 "$sitemap")" == *'<sitemapindex'* ]]; then
+            for child in $(locs "$sitemap"); do locs "$child"; done > "$urls"
+          else
+            locs "$sitemap" > "$urls"
+          fi
+        fi
+        if [ ! -s "$urls" ]; then echo "No pages changed"; exit 0; fi
+        # The first request for a new key answers 403 while IndexNow fetches the key file
+        jq -Rn --arg host "$HOST" --arg key "$KEY" \
+          '{host: $host, key: $key, keyLocation: "https://\($host)/\($key).txt", urlList: [inputs]}' < "$urls" \
+          | curl --fail-with-body -sS --retry 3 --retry-delay 10 --retry-all-errors \
+              -H 'Content-Type: application/json; charset=utf-8' --data @- https://api.indexnow.org/indexnow
+        echo "Sent $(wc -l < "$urls") page(s) to IndexNow"

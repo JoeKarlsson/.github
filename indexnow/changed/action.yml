@@ -1,0 +1,21 @@
+name: IndexNow changed pages
+description: >-
+  Lists the sitemap pages whose built HTML differs from the live site and uploads
+  them as the indexnow-urls artifact, for the submit action to send after the
+  deploy. Writes indexnow-hashes.json into the built site, so the next deploy
+  compares against it: run it before the Pages artifact is uploaded.
+inputs:
+  site-dir:
+    description: The built site folder, holding sitemap.xml
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SITE_DIR: ${{ inputs.site-dir }}
+      run: node "$GITHUB_ACTION_PATH/changed.mjs" "$SITE_DIR" > "$RUNNER_TEMP/indexnow-urls.txt"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: indexnow-urls
+        path: ${{ runner.temp }}/indexnow-urls.txt
